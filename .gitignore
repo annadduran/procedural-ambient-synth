@@ -1,0 +1,9 @@
+target/
+build/
+.gradle/
+.idea/
+*.class
+.DS_Store
+local.properties
+*.dylib
+*.so
