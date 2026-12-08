@@ -2,6 +2,18 @@
 name = "audio_engine"
 version = "0.1.0"
 edition = "2024"
+description = "Procedural ambient sound synthesis engine (no pre-recorded audio)"
+
+[lib]
+# cdylib: dynamic library loaded from Kotlin (JNA on desktop, JNI on Android).
+# rlib:   regular Rust library, used by tests and examples.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 cpal = "0.18.2"
+crossbeam-channel = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
