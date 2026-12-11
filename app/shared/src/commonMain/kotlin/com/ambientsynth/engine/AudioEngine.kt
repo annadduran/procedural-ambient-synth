@@ -13,6 +13,9 @@ interface AudioEngine {
     /** Human readable status, shown in the UI. */
     val statusMessage: String
 
+    /** Samples the audio thread was missing (0 = the synthesis threads always kept up). */
+    fun underrunCount(): Long
+
     fun setPlaying(playing: Boolean)
     fun setLayerVolume(layer: Layer, volume: Float)
     fun setMasterVolume(volume: Float)
@@ -28,6 +31,7 @@ interface AudioEngine {
 class SilentAudioEngine(reason: String) : AudioEngine {
     override val isAvailable: Boolean = false
     override val statusMessage: String = "Audio engine unavailable: $reason"
+    override fun underrunCount(): Long = 0L
     override fun setPlaying(playing: Boolean) = Unit
     override fun setLayerVolume(layer: Layer, volume: Float) = Unit
     override fun setMasterVolume(volume: Float) = Unit

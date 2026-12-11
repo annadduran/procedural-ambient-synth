@@ -5,6 +5,8 @@ import com.ambientsynth.domain.MixAction
 import com.ambientsynth.domain.MixState
 import com.ambientsynth.domain.PomodoroAction
 import com.ambientsynth.domain.PomodoroState
+import com.ambientsynth.domain.decodeSettings
+import com.ambientsynth.domain.encodeSettings
 import com.ambientsynth.domain.reduce
 import com.ambientsynth.domain.reducePomodoro
 import com.ambientsynth.engine.AudioEngine
@@ -28,9 +30,11 @@ import kotlinx.coroutines.launch
 class MixStore(
     private val engine: AudioEngine,
     private val scope: CoroutineScope,
+    private val storage: SettingsStorage = NoSettingsStorage,
     initialPomodoro: PomodoroState = PomodoroState(),
 ) {
-    private val _mix = MutableStateFlow(MixState())
+    // The saved settings (volumes, node positions) are restored on startup.
+    private val _mix = MutableStateFlow(decodeSettings(storage.load()))
     val mix: StateFlow<MixState> = _mix.asStateFlow()
 
     private val _pomodoro = MutableStateFlow(initialPomodoro)
@@ -39,6 +43,7 @@ class MixStore(
     val engineStatus: String get() = engine.statusMessage
 
     private var ticker: Job? = null
+    private var saveJob: Job? = null
 
     init {
         syncEngine(before = null, after = _mix.value)
@@ -49,6 +54,7 @@ class MixStore(
         val after = reduce(before, action)
         _mix.value = after
         syncEngine(before, after)
+        scheduleSave()
     }
 
     fun dispatchPomodoro(action: PomodoroAction) {
@@ -56,10 +62,23 @@ class MixStore(
         updateTicker()
     }
 
+    fun underruns(): Long = engine.underrunCount()
+
     fun close() {
         ticker?.cancel()
         ticker = null
+        saveJob?.cancel()
+        storage.save(encodeSettings(_mix.value))
         engine.close()
+    }
+
+    /** Saves shortly after the last change, so dragging a node does not write on every frame. */
+    private fun scheduleSave() {
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(SAVE_DELAY_MS)
+            storage.save(encodeSettings(_mix.value))
+        }
     }
 
     private fun updateTicker() {
@@ -85,5 +104,9 @@ class MixStore(
             if (before == null || before.volumeOf(layer) != volume) engine.setLayerVolume(layer, volume)
         }
         if (before == null || before.playing != after.playing) engine.setPlaying(after.playing)
+    }
+
+    private companion object {
+        const val SAVE_DELAY_MS = 500L
     }
 }

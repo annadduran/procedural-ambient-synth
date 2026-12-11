@@ -3,17 +3,22 @@
 //!
 //! Concurrency model:
 //! - the UI/FFI thread only calls `AudioEngine::send` (non-blocking);
+//! - one **worker thread per sound layer** synthesizes samples in parallel
+//!   into lock-free ring buffers (see [`crate::parallel`]);
 //! - a dedicated thread owns the output stream (streams are not `Send` on
 //!   every platform, so they never cross threads);
-//! - the real-time audio callback drains the channel with `try_recv` and
-//!   renders samples. It never locks, blocks or allocates.
+//! - the real-time audio callback drains the command channel with `try_recv`,
+//!   reads the ring buffers and mixes. It never locks, blocks or allocates.
 
 use crate::commands::Command;
 use crate::mixer::Mixer;
+use crate::parallel::LayerWorkers;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 /// Pending commands the queue can hold. If the UI floods the engine, extra
@@ -51,6 +56,7 @@ fn backend_error(err: impl fmt::Display) -> EngineError {
 pub struct AudioEngine {
     command_tx: Sender<Command>,
     shutdown_tx: Sender<()>,
+    underruns: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -59,17 +65,19 @@ impl AudioEngine {
     pub fn start() -> Result<Self, EngineError> {
         let (command_tx, command_rx) = bounded::<Command>(COMMAND_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
-        let (ready_tx, ready_rx) = bounded::<Result<(), EngineError>>(1);
+        let (ready_tx, ready_rx) = bounded::<Result<Arc<AtomicU64>, EngineError>>(1);
 
         let thread = std::thread::Builder::new()
             .name("audio-engine".into())
             .spawn(move || match build_stream(command_rx) {
-                Ok(stream) => {
-                    let _ = ready_tx.send(Ok(()));
+                Ok((stream, workers)) => {
+                    let _ = ready_tx.send(Ok(workers.underrun_counter()));
                     // Keep the stream alive until shutdown is requested
                     // (or the engine handle is dropped).
                     let _ = shutdown_rx.recv();
+                    // Stop the audio callback first, then the workers.
                     drop(stream);
+                    drop(workers);
                 }
                 Err(err) => {
                     let _ = ready_tx.send(Err(err));
@@ -78,9 +86,10 @@ impl AudioEngine {
             .map_err(|_| EngineError::ThreadFailed)?;
 
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(underruns)) => Ok(Self {
                 command_tx,
                 shutdown_tx,
+                underruns,
                 thread: Some(thread),
             }),
             Ok(Err(err)) => {
@@ -95,6 +104,12 @@ impl AudioEngine {
     pub fn send(&self, command: Command) -> bool {
         self.command_tx.try_send(command).is_ok()
     }
+
+    /// Samples that were missing when the sound card asked for them.
+    /// `0` means the worker threads always kept up with real time.
+    pub fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for AudioEngine {
@@ -106,7 +121,7 @@ impl Drop for AudioEngine {
     }
 }
 
-fn build_stream(command_rx: Receiver<Command>) -> Result<Stream, EngineError> {
+fn build_stream(command_rx: Receiver<Command>) -> Result<(Stream, LayerWorkers), EngineError> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -115,28 +130,28 @@ fn build_stream(command_rx: Receiver<Command>) -> Result<Stream, EngineError> {
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
 
-    let stream = match format {
+    let (stream, workers) = match format {
         SampleFormat::F32 => build_typed::<f32>(&device, config, command_rx)?,
         SampleFormat::I16 => build_typed::<i16>(&device, config, command_rx)?,
         SampleFormat::U16 => build_typed::<u16>(&device, config, command_rx)?,
         other => return Err(EngineError::UnsupportedSampleFormat(other.to_string())),
     };
     stream.play().map_err(backend_error)?;
-    Ok(stream)
+    Ok((stream, workers))
 }
 
 fn build_typed<T>(
     device: &Device,
     config: StreamConfig,
     command_rx: Receiver<Command>,
-) -> Result<Stream, EngineError>
+) -> Result<(Stream, LayerWorkers), EngineError>
 where
     T: SizedSample + FromSample<f32> + Send + 'static,
 {
     let channels = config.channels as usize;
-    let mut mixer = Mixer::new(config.sample_rate as f32);
+    let (mut mixer, workers) = Mixer::new_parallel(config.sample_rate as f32);
 
-    device
+    let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], _: &OutputCallbackInfo| {
@@ -154,5 +169,6 @@ where
             |err: cpal::Error| eprintln!("audio stream error: {err}"),
             None,
         )
-        .map_err(backend_error)
+        .map_err(backend_error)?;
+    Ok((stream, workers))
 }

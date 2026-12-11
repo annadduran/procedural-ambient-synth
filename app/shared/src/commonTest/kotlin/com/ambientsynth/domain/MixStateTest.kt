@@ -47,5 +47,6 @@ class MixStateTest {
         assertEquals(1, Layer.Wind.index)
         assertEquals(2, Layer.Brown.index)
         assertEquals(3, Layer.Pink.index)
+        assertEquals(4, Layer.Thunder.index)
     }
 }

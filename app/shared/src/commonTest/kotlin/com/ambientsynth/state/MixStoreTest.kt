@@ -3,6 +3,7 @@ package com.ambientsynth.state
 import com.ambientsynth.domain.Layer
 import com.ambientsynth.domain.MixAction
 import com.ambientsynth.engine.AudioEngine
+import com.ambientsynth.domain.sanitizeVolume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlin.test.Test
@@ -15,6 +16,7 @@ private class FakeAudioEngine : AudioEngine {
     var closed = false
     override val isAvailable = true
     override val statusMessage = "fake"
+    override fun underrunCount() = 0L
     override fun setPlaying(playing: Boolean) { calls += "playing=$playing" }
     override fun setLayerVolume(layer: Layer, volume: Float) { calls += "${layer.name}=$volume" }
     override fun setMasterVolume(volume: Float) { calls += "master=$volume" }
@@ -74,5 +76,39 @@ class MixStoreTest {
         val engine = FakeAudioEngine()
         newStore(engine).close()
         assertTrue(engine.closed)
+    }
+
+    private class FakeStorage(var text: String? = null) : SettingsStorage {
+        override fun load(): String? = text
+        override fun save(text: String) { this.text = text }
+    }
+
+    @Test
+    fun settingsAreSavedOnCloseAndRestoredOnTheNextLaunch() {
+        val storage = FakeStorage()
+        val first = MixStore(FakeAudioEngine(), CoroutineScope(Dispatchers.Unconfined), storage)
+        first.dispatchMix(MixAction.MoveNode(Layer.Wind, 0.2f, 0.1f))
+        first.dispatchMix(MixAction.SetMasterVolume(0.4f))
+        val savedVolume = first.mix.value.volumeOf(Layer.Wind)
+        first.close()
+
+        val secondEngine = FakeAudioEngine()
+        val second = MixStore(secondEngine, CoroutineScope(Dispatchers.Unconfined), storage)
+
+        assertEquals(0.4f, second.mix.value.master)
+        assertEquals(sanitizeVolume(savedVolume), second.mix.value.volumeOf(Layer.Wind))
+        // The restored volume also reaches the engine at startup.
+        assertTrue(secondEngine.calls.any { it.startsWith("Wind=") })
+    }
+
+    @Test
+    fun playbackIsNeverRestored() {
+        val storage = FakeStorage()
+        val first = MixStore(FakeAudioEngine(), CoroutineScope(Dispatchers.Unconfined), storage)
+        first.dispatchMix(MixAction.SetPlaying(true))
+        first.close()
+
+        val second = MixStore(FakeAudioEngine(), CoroutineScope(Dispatchers.Unconfined), storage)
+        assertEquals(false, second.mix.value.playing)
     }
 }

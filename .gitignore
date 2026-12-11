@@ -7,3 +7,6 @@ build/
 local.properties
 *.dylib
 *.so
+
+# Native libraries copied into the desktop app at build time
+app/desktopApp/resources/

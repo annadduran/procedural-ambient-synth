@@ -14,6 +14,7 @@ internal interface NativeEngine : Library {
     fun engine_set_playing(handle: Long, playing: Int): Int
     fun engine_set_layer_volume(handle: Long, layer: Int, volume: Float): Int
     fun engine_set_master_volume(handle: Long, volume: Float): Int
+    fun engine_get_underruns(handle: Long): Long
 }
 
 internal class JnaAudioEngine(
@@ -25,6 +26,8 @@ internal class JnaAudioEngine(
 
     override val isAvailable: Boolean get() = !closed
     override val statusMessage: String get() = if (closed) "Audio engine stopped" else "Audio engine running"
+
+    override fun underrunCount(): Long = if (closed) 0L else native.engine_get_underruns(handle).coerceAtLeast(0L)
 
     override fun setPlaying(playing: Boolean) = ifOpen { native.engine_set_playing(handle, if (playing) 1 else 0) }
 
@@ -47,7 +50,22 @@ internal class JnaAudioEngine(
     }
 }
 
+/**
+ * The desktop packager (and `./gradlew run`) exposes the folder that holds the
+ * bundled Rust library as `compose.application.resources.dir`. Put it first
+ * on JNA's search path.
+ */
+private fun addBundledLibraryToJnaPath() {
+    val bundled = System.getProperty("compose.application.resources.dir") ?: return
+    val existing = System.getProperty("jna.library.path")
+    System.setProperty(
+        "jna.library.path",
+        listOfNotNull(bundled, existing).joinToString(java.io.File.pathSeparator),
+    )
+}
+
 actual fun createAudioEngine(): AudioEngine = try {
+    addBundledLibraryToJnaPath()
     val native = Native.load("audio_engine", NativeEngine::class.java)
     val handle = native.engine_create()
     if (handle == 0L) {

@@ -12,8 +12,15 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cpal = "0.18.2"
 crossbeam-channel = "0.5"
+rtrb = "0.3"
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# Android only: cpal's AAudio backend needs the JavaVM and the app Context,
+# which Kotlin hands over through `android::Java_..._nativeInit`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+ndk-context = "0.1"

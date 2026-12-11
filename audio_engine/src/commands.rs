@@ -5,7 +5,7 @@
 //! `MixState` with the pure function `reduce`.
 
 /// Number of sound layers the mixer knows about.
-pub const LAYER_COUNT: usize = 4;
+pub const LAYER_COUNT: usize = 5;
 
 /// A sound layer of the ambient mix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum Layer {
     Wind = 1,
     Brown = 2,
     Pink = 3,
+    Thunder = 4,
 }
 
 impl Layer {
@@ -26,9 +27,19 @@ impl Layer {
             1 => Some(Layer::Wind),
             2 => Some(Layer::Brown),
             3 => Some(Layer::Pink),
+            4 => Some(Layer::Thunder),
             _ => None,
         }
     }
+
+    /// Every layer, in index order.
+    pub const ALL: [Layer; LAYER_COUNT] = [
+        Layer::Tickles,
+        Layer::Wind,
+        Layer::Brown,
+        Layer::Pink,
+        Layer::Thunder,
+    ];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -54,8 +65,8 @@ pub struct MixState {
 impl Default for MixState {
     fn default() -> Self {
         Self {
-            // Tickles, Wind, Brown, Pink
-            volumes: [0.5, 0.3, 0.0, 0.0],
+            // Tickles, Wind, Brown, Pink, Thunder
+            volumes: [0.5, 0.3, 0.0, 0.0, 0.0],
             master: 0.7,
             playing: false,
         }
@@ -145,8 +156,9 @@ mod tests {
     fn layer_from_index_rejects_out_of_range() {
         assert_eq!(Layer::from_index(0), Some(Layer::Tickles));
         assert_eq!(Layer::from_index(3), Some(Layer::Pink));
+        assert_eq!(Layer::from_index(4), Some(Layer::Thunder));
         assert_eq!(Layer::from_index(-1), None);
-        assert_eq!(Layer::from_index(4), None);
+        assert_eq!(Layer::from_index(5), None);
         assert_eq!(Layer::from_index(i32::MAX), None);
     }
 }

@@ -11,6 +11,10 @@
 //! - Functions return status codes; none of them panics on bad input.
 //! - This module contains **no `unsafe` blocks**.
 
+// Only the `#[unsafe(no_mangle)]` export attributes need this; the module has no
+// `unsafe` blocks.
+#![allow(unsafe_code)]
+
 use crate::audio_stream::AudioEngine;
 use crate::commands::{Command, Layer};
 use std::collections::HashMap;
@@ -106,7 +110,7 @@ pub extern "C" fn engine_set_playing(handle: u64, playing: i32) -> i32 {
     })
 }
 
-/// Sets one layer's volume (`layer`: 0 tickles, 1 wind, 2 brown, 3 pink; `volume` 0.0..=1.0).
+/// Sets one layer's volume (`layer`: 0 tickles, 1 wind, 2 brown, 3 pink, 4 thunder; `volume` 0.0..=1.0).
 #[unsafe(no_mangle)]
 pub extern "C" fn engine_set_layer_volume(handle: u64, layer: i32, volume: f32) -> i32 {
     guarded(|| {
@@ -120,6 +124,17 @@ pub extern "C" fn engine_set_layer_volume(handle: u64, layer: i32, volume: f32) 
             send_status(engine, Command::SetLayerVolume { layer, volume })
         })
     })
+}
+
+/// Number of audio samples that were missing when the sound card asked for
+/// them (0 = perfect real-time behaviour). Negative values are status codes.
+#[unsafe(no_mangle)]
+pub extern "C" fn engine_get_underruns(handle: u64) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| match registry().get(&handle) {
+        Some(engine) => i64::try_from(engine.underruns()).unwrap_or(i64::MAX),
+        None => i64::from(STATUS_INVALID_HANDLE),
+    }))
+    .unwrap_or(i64::from(STATUS_PANIC))
 }
 
 /// Sets the master volume (0.0..=1.0).
@@ -144,6 +159,7 @@ mod tests {
         assert_eq!(engine_set_playing(0, 1), STATUS_INVALID_HANDLE);
         assert_eq!(engine_set_playing(999_999, 1), STATUS_INVALID_HANDLE);
         assert_eq!(engine_set_master_volume(u64::MAX, 0.5), STATUS_INVALID_HANDLE);
+        assert_eq!(engine_get_underruns(0), i64::from(STATUS_INVALID_HANDLE));
         assert_eq!(engine_destroy(0), STATUS_INVALID_HANDLE);
         assert_eq!(engine_destroy(u64::MAX), STATUS_INVALID_HANDLE);
     }
@@ -166,6 +182,57 @@ mod tests {
             engine_set_master_volume(1, f32::INFINITY),
             STATUS_INVALID_ARGUMENT
         );
+    }
+
+    /// Hammers every FFI function from many threads at once with made-up
+    /// handles and hostile arguments. Nothing may panic, crash or deadlock,
+    /// and every call must return an error status.
+    #[test]
+    fn concurrent_hostile_calls_are_all_rejected_safely() {
+        const THREADS: u64 = 8;
+        const CALLS_PER_THREAD: u64 = 20_000;
+
+        let workers: Vec<_> = (0..THREADS)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    let mut state = 0x9E37_79B9_u64 ^ (t + 1);
+                    let mut next = move || {
+                        // xorshift64: cheap pseudo-random numbers
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state
+                    };
+                    for _ in 0..CALLS_PER_THREAD {
+                        // Handle 0 and u64::MAX can never exist; random ones almost never do.
+                        let handle = match next() % 3 {
+                            0 => 0,
+                            1 => u64::MAX,
+                            _ => next() | (1 << 40),
+                        };
+                        let layer = (next() % 200) as i32 - 100;
+                        let volume = match next() % 4 {
+                            0 => f32::NAN,
+                            1 => f32::INFINITY,
+                            2 => -1.0e30,
+                            _ => 0.5,
+                        };
+                        let statuses = [
+                            engine_set_playing(handle, (next() % 3) as i32 - 1),
+                            engine_set_layer_volume(handle, layer, volume),
+                            engine_set_master_volume(handle, volume),
+                            engine_destroy(handle),
+                        ];
+                        assert!(statuses.iter().all(|s| *s < 0), "accepted a hostile call");
+                        assert!(engine_get_underruns(handle) < 0);
+                    }
+                })
+            })
+            .collect();
+
+        for worker in workers {
+            worker.join().expect("an FFI call panicked or crashed a thread");
+        }
     }
 
     /// Needs a real audio output device, so it is skipped by default.

@@ -19,33 +19,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.send(Command::SetMasterVolume(0.6));
     engine.send(Command::SetPlaying(true));
 
-    println!("1/5 Brown noise only (deep rumble)...");
+    println!("1/6 Brown noise only (deep rumble)...");
     set(&engine, Layer::Tickles, 0.0);
     set(&engine, Layer::Wind, 0.0);
     set(&engine, Layer::Brown, 0.8);
     sleep(Duration::from_secs(4));
 
-    println!("2/5 Pink noise only...");
+    println!("2/6 Pink noise only...");
     set(&engine, Layer::Brown, 0.0);
     set(&engine, Layer::Pink, 0.8);
     sleep(Duration::from_secs(4));
 
-    println!("3/5 Tickles...");
+    println!("3/6 Tickles...");
     set(&engine, Layer::Pink, 0.0);
     set(&engine, Layer::Tickles, 0.8);
     sleep(Duration::from_secs(6));
 
-    println!("4/5 Wind...");
+    println!("4/6 Wind...");
     set(&engine, Layer::Tickles, 0.0);
     set(&engine, Layer::Wind, 0.8);
     sleep(Duration::from_secs(6));
 
-    println!("5/5 Tickles + wind + a little brown noise...");
+    println!("5/6 Thunder (a rumble every 6-18 s, starts after ~2 s)...");
+    set(&engine, Layer::Wind, 0.0);
+    set(&engine, Layer::Thunder, 1.0);
+    sleep(Duration::from_secs(14));
+
+    println!("6/6 Tickles + wind + thunder + a little brown noise...");
     set(&engine, Layer::Tickles, 0.6);
     set(&engine, Layer::Wind, 0.4);
     set(&engine, Layer::Brown, 0.2);
-    sleep(Duration::from_secs(8));
+    set(&engine, Layer::Thunder, 0.7);
+    sleep(Duration::from_secs(10));
 
+    println!("Underruns so far: {} (0 = the worker threads always kept up)", engine.underruns());
     println!("Fading out...");
     engine.send(Command::SetPlaying(false));
     sleep(Duration::from_millis(500));
